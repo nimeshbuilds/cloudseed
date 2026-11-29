@@ -56,6 +56,13 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
         python: ["3.9", "3.12", "3.14"]
+        # Python 3.9 (the documented minimum) has no setup-python build for ubuntu-latest (26.04); keep it on 24.04
+        exclude:
+          - os: ubuntu-latest
+            python: "3.9"
+        include:
+          - os: ubuntu-24.04
+            python: "3.9"
     steps:
       - uses: actions/checkout@v7.0.1
 
@@ -72,6 +79,7 @@ jobs:
       # VMware provider from providers/vmdesktop, so the suite needs Terraform and Go (no cloud access, no VMs)
       - uses: hashicorp/setup-terraform@v4.0.1
         with:
+          terraform_version: "1.16.4"  # same Terraform as release.yml, the Dockerfile and scripts/release-manifest.py
           terraform_wrapper: false
 
       - uses: actions/setup-go@v7.0.0
@@ -118,6 +126,7 @@ jobs:
 
       - uses: hashicorp/setup-terraform@v4.0.1
         with:
+          terraform_version: "1.16.4"  # same Terraform as release.yml, the Dockerfile and scripts/release-manifest.py
           terraform_wrapper: false
 
       # terraform/vmware needs cloudseed's own provider (registry.local/cloudseed/vmdesktop): build it with Go,
@@ -203,6 +212,7 @@ jobs:
 
       - uses: hashicorp/setup-terraform@v4.0.1
         with:
+          terraform_version: "1.16.4"  # same Terraform as release.yml, the Dockerfile and scripts/release-manifest.py
           terraform_wrapper: false
 
       - uses: actions/setup-go@v7.0.0
