@@ -5,6 +5,7 @@ import io
 import json
 import os
 import queue
+import shutil
 import signal
 import socket
 import stat
@@ -365,20 +366,42 @@ class StdioSignalTests(unittest.TestCase):
         """A client that closes the server (SIGTERM) mid-call must not break the command's output channel: with a pipe the
         cloudseed child died of EPIPE and its terraform grandchild of SIGPIPE, halfway through an apply."""
         d = Path(tempfile.mkdtemp(prefix="cs-fixmcp-survive-"))
-        marker, child, srv = d / "marker", d / "child.py", d / "srv.py"
-        child.write_text("import subprocess, sys\n"
+        self.addCleanup(shutil.rmtree, d, True)
+        marker, started, child, srv = d / "marker", d / "started", d / "child.py", d / "srv.py"
+        # A 'started' sentinel is written before the long-running grandchild, so the test can wait until the
+        # command is in flight (a fixed 1s sleep is sometimes shorter than a cold mcp.serve() import).
+        # The sentinel also records the child's session and process group so the test can prove
+        # start_new_session detached it from the server (the no-session mutant is otherwise silent).
+        # The exit-code marker is replaced into place, so the reader never observes an empty truncated file.
+        child.write_text("import os, subprocess, sys\n"
+                         "from pathlib import Path\n"
+                         "marker, started = Path(sys.argv[1]), Path(sys.argv[2])\n"
+                         "tmp = started.with_suffix('.tmp')\n"
+                         "tmp.write_text(f'{os.getsid(0)} {os.getpgid(0)}')\n"
+                         "os.replace(tmp, started)\n"
                          "gc = subprocess.Popen([sys.executable, '-c', 'import time\\nfor i in range(8):\\n    print(i, flush=True); time.sleep(0.25)'], stdout=subprocess.PIPE, text=True)\n"
                          "for line in gc.stdout:\n    print('relay', line.strip(), flush=True)\n"
-                         "open(sys.argv[1], 'w').write(str(gc.wait()))\n")
+                         "tmp = marker.with_suffix('.tmp')\n"
+                         "tmp.write_text(str(gc.wait()))\n"
+                         "os.replace(tmp, marker)\n")
         srv.write_text(f"import sys\nsys.path.insert(0, {str(ROOT)!r})\nfrom cloudseed import mcp\n"
                        f"mcp._launcher = lambda: [sys.executable, {str(child)!r}]\n"
-                       f"mcp.TOOLS['cloudseed_list']['argv'] = lambda a: [{str(marker)!r}]\nsys.exit(mcp.serve())\n")
+                       f"mcp.TOOLS['cloudseed_list']['argv'] = lambda a: [{str(marker)!r}, {str(started)!r}]\nsys.exit(mcp.serve())\n")
         p = subprocess.Popen([sys.executable, str(srv)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              env=dict(os.environ, CLOUDSEED_MCP_FORCE="1"))
         try:
             p.stdin.write(b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"cloudseed_list","arguments":{}}}\n')
             p.stdin.flush()
-            time.sleep(1.0)
+            for _ in range(200):
+                if started.exists() and started.stat().st_size > 0:
+                    break
+                time.sleep(0.1)
+            self.assertTrue(started.exists() and started.read_text().strip(), "the tool child never started")
+            parts = started.read_text().split()
+            self.assertEqual(len(parts), 2, f"started sentinel was incomplete: {started.read_text()!r}")
+            child_sid, child_pgid = int(parts[0]), int(parts[1])
+            self.assertNotEqual(os.getsid(p.pid), child_sid, "the tool child shares the server's session")
+            self.assertNotEqual(os.getpgid(p.pid), child_pgid, "the tool child shares the server's process group")
             self.assertFalse(marker.exists())
             p.send_signal(signal.SIGTERM)
             p.wait(timeout=20)
