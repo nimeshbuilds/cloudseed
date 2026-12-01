@@ -52,6 +52,7 @@ Out of scope:
   catalog, cloud CLIs, Ansible, VMware). Please report those upstream; tell us if cloudseed pins an affected version;
 - configurations you explicitly chose that weaken the defaults, such as `--var kubernetes_public_endpoint=true`,
   `--no-harden`, `--no-firewall`, `vault` in dev mode, or running with a real `~/.cloudseed` shared between users;
+- running the MCP HTTP server without its bearer token, or binding it to a non-loopback address. Both are off by default. `--no-auth` is only for a local client that cannot send headers; use stdio or an SSH tunnel instead of exposing the server. A scanner User-Agent such as `ARTEX-Assessment/1.0` is self-declared and is not authorization; do not allowlist it;
 - attacks that already require control of your user account on the machine running cloudseed. The web console, MCP
   server, credential vault and agent broker protect against other origins and against agents, not against your own
   user;
