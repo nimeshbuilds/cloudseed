@@ -59,6 +59,7 @@ CATALOG: dict[str, dict] = {
     "envoy-gateway": {"group": "basek8s", "desc": "Envoy Gateway: the cluster's Gateway API implementation (private LB, TLS via cert-manager)",
                       "method": "oci", "chart": "oci://docker.io/envoyproxy/gateway-helm", "version": "v1.9.1", "ns": "envoy-gateway-system",
                       "release": "eg", "needs": ["gateway-api", "cert-manager", "cert-manager-issuer", "metallb"], "post": ["cloudseed-gateway"], "post_fips": ["envoy-fips-tls"],
+                      "post_nonfips": ["envoy-pq-tls"],
                       "fips": "tls-restricted", "upgrade_crds": ["gateway.envoyproxy.io"],
                       # certgen (a Helm hook, never deleted by helm uninstall) and the certificates it generates
                       "runtime_objects": ["secret/envoy-gateway", "secret/envoy", "secret/envoy-rate-limit", "secret/envoy-oidc-hmac",
@@ -1235,6 +1236,17 @@ spec:
     maxVersion: "1.3"
     ciphers: [ECDHE-ECDSA-AES256-GCM-SHA384, ECDHE-RSA-AES256-GCM-SHA384, ECDHE-ECDSA-AES128-GCM-SHA256, ECDHE-RSA-AES128-GCM-SHA256]
     ecdhCurves: [P-256, P-384]
+""",
+    # Non-FIPS environments only: offer the hybrid post-quantum group X25519MLKEM768 first and keep X25519 / P-256 for
+    # classical clients. Envoy's built-in server default is X25519:P-256, so without this the gateway never negotiates
+    # a hybrid key exchange. FIPS environments get envoy-fips-tls instead (two policies on one Gateway would conflict).
+    "envoy-pq-tls": """apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: ClientTrafficPolicy
+metadata: {name: cloudseed-pq-tls, namespace: cloudseed}
+spec:
+  targetRefs: [{group: gateway.networking.k8s.io, kind: Gateway, name: cloudseed}]
+  tls:
+    ecdhCurves: [X25519MLKEM768, X25519, P-256]
 """,
     "chaos-dashboard-admin": """apiVersion: v1
 kind: ServiceAccount
@@ -3129,9 +3141,11 @@ def _manifest_objects(text: str) -> list[tuple[str, str, str]]:
 
 
 def _posts_of(spec: dict, ctx: Cluster, every: bool = False) -> list[str]:
-    """Manifests rendered after the item (the FIPS ones only in FIPS envs, or always with every=True for removal)."""
+    """Manifests rendered after the item (the FIPS ones only in FIPS envs, the non-FIPS ones only outside them, or both
+    with every=True for removal)."""
     return (spec.get("post", []) + (spec.get("post_by_target") or {}).get(ctx.target, [])
-            + (spec.get("post_fips", []) if (ctx.fips or every) else []))
+            + (spec.get("post_fips", []) if (ctx.fips or every) else [])
+            + (spec.get("post_nonfips", []) if (not ctx.fips or every) else []))
 
 
 def _pres_of(spec: dict, ctx: Cluster) -> list[str]:
@@ -4390,6 +4404,8 @@ def info(item: str, ctx: Cluster | None) -> None:
         rows.append((f"also applies[{t}]", ", ".join(ms)))
     if spec.get("post_fips"):
         rows.append(("also applies[fips]", ", ".join(spec["post_fips"])))
+    if spec.get("post_nonfips"):
+        rows.append(("also applies[non-fips]", ", ".join(spec["post_nonfips"])))
     rows.append(("fips", _FIPS_TEXT.get(spec.get("fips"), "not FIPS-capable - skipped in FIPS environments unless --force")))
     if spec.get("arch"):
         rows.append(("architectures", "/".join(spec["arch"]) + " only (skipped where no node can run it; pinned to such nodes elsewhere)"))
